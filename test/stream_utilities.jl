@@ -1,7 +1,7 @@
 module StreamUtilitiesTest
 
 using Test: @test, @testset
-using SignalChannels: SignalChannel, PipeChannel, spawn_signal_channel_thread, membuffer, num_antenna_channels
+using SignalChannels: SignalChannel, spawn_signal_channel_thread, membuffer, num_antenna_channels
 
 @testset "Stream Utilities" begin
     @testset "spawn_signal_channel_thread with SignalChannel" begin
@@ -102,8 +102,8 @@ using SignalChannels: SignalChannel, PipeChannel, spawn_signal_channel_thread, m
         @test count == 50
     end
 
-    @testset "membuffer with generic PipeChannel" begin
-        input_chan = PipeChannel{Int}(16)
+    @testset "membuffer with generic Channel" begin
+        input_chan = Channel{Int}(16)
         buffered_chan = membuffer(input_chan, 10)
 
         task = @async begin

@@ -1,7 +1,5 @@
 module SignalChannels
 
-using PipeChannels: PipeChannel
-
 export SignalChannel,
     StreamWarning,
     TxStats,
@@ -26,8 +24,7 @@ export SignalChannel,
     calculate_periodogram,
     periodogram_liveplot,
     sdr_periodogram_liveplot,
-    sdr_record_to_file,
-    PipeChannel
+    sdr_record_to_file
 
 include("signal_channel.jl")
 include("rechunk.jl")

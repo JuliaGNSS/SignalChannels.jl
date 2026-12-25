@@ -7,10 +7,10 @@ on:
   pull_request:
 jobs:
   test:
-    name: Julia ${{ matrix.version }} - ${{ matrix.os }}
+    name: Julia ${{ matrix.version }} - ${{ matrix.os }}${{ matrix.threads && ' - 1 thread' || '' }}
     runs-on: ${{ matrix.os }}
     env:
-      JULIA_NUM_THREADS: auto
+      JULIA_NUM_THREADS: ${{ matrix.threads || 'auto' }}
     strategy:
       matrix:
         version:
@@ -24,6 +24,9 @@ jobs:
             version: '1'
           - os: macOS-latest
             version: '1'
+          - os: ubuntu-latest
+            version: '1'
+            threads: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3

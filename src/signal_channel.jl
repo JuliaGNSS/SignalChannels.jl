@@ -1,5 +1,4 @@
 import Base.close, Base.put!, Base.close, Base.isempty
-using PipeChannels: PipeChannel
 
 """
     StreamWarning
@@ -66,10 +65,13 @@ dimensions cannot change after creation) or a `StaticArrays` type. Because the
 channel only ever passes *references* to buffers, the choice of `M` has no
 measurable effect on channel throughput; pick it for the semantics you want.
 
-Uses a lock-free PipeChannel internally for zero-allocation performance in real-time applications.
+Wraps a `Base.Channel`. It buffers 16 matrices unless another size is given. As with
+`Channel`, size 0 makes it unbuffered: each `put!` blocks until a matching `take!`.
 
-**Thread Safety**: Exactly ONE producer thread may call `put!` and exactly ONE consumer thread
-may call `take!`. Multiple producers or consumers will cause data races.
+**Thread Safety**: Any number of tasks may `put!` and `take!`. The *buffers* are passed by
+reference, though: if the producer reuses them, there must be a single consumer that is done
+with a buffer before it takes the next one. That applies to the outputs of `rechunk`, `mux`,
+`add` and the SoapySDR extension's `stream_data`.
 
 # Type Parameters
 - `T`: Element type (e.g., `ComplexF32`, `Float64`)
@@ -78,7 +80,7 @@ may call `take!`. Multiple producers or consumers will cause data races.
 
 # Fields
 - `num_samples::Int`: Number of samples per buffer (rows)
-- `channel::PipeChannel{M}`: Underlying lock-free channel of buffers
+- `channel::Channel{M}`: Underlying channel of buffers
 
 # Examples
 ```julia
@@ -103,12 +105,12 @@ received = take!(chan)  # Returns an M with size (1024, 1) or (1024, 4)
 """
 struct SignalChannel{T,N,M<:AbstractMatrix{T}} <: AbstractChannel{T}
     num_samples::Int
-    channel::PipeChannel{M}
+    channel::Channel{M}
     function SignalChannel{T,N,M}(
         num_samples::Integer,
         sz::Integer=16,
     ) where {T,N,M}
-        return new{T,N,M}(num_samples, PipeChannel{M}(sz))
+        return new{T,N,M}(num_samples, Channel{M}(sz))
     end
 end
 
@@ -133,7 +135,7 @@ Construct a `SignalChannel{T,N}` and execute `func` in a task, similar to `Chann
 # Arguments
 - `func::Function`: Function to execute with the channel
 - `num_samples::Integer`: Number of samples per buffer
-- `size`: Channel buffer size (default 16)
+- `size`: Channel buffer size (default 16, 0 for unbuffered)
 - `taskref`: Optional reference to store the created task
 - `spawn`: If true, schedule task on any thread; if false, yield to it immediately
 
@@ -236,7 +238,29 @@ function Base.put!(c::SignalChannel{T,N,M}, v::AbstractMatrix{T}) where {T,N,M}
 end
 
 # Delegate Base methods to the underlying channel
-Base.bind(c::SignalChannel, task::Task) = Base.bind(c.channel, task)
+
+"""
+    bind(c::SignalChannel, task::Task)
+
+Close `c` when `task` ends. If `task` fails, `put!`, `take!` and iteration throw its
+`TaskFailedException` once the queued buffers are taken.
+
+Unlike for a `Channel`, this also holds if `c` was already closed when `task` failed: a
+failure after the last `put!` and `close` (e.g. while closing a device) is still reported if
+the channel is used afterwards; a loop that has already finished does not see it.
+"""
+function Base.bind(c::SignalChannel, task::Task)
+    Threads.@spawn begin
+        wait(task; throw=false)
+        if istaskfailed(task)
+            close(c, TaskFailedException(task))
+        elseif isopen(c)
+            close(c)
+        end
+    end
+    return c
+end
+
 Base.take!(c::SignalChannel) = Base.take!(c.channel)
 Base.close(c::SignalChannel, excp::Exception=Base.closed_exception()) =
     Base.close(c.channel, excp)
@@ -248,15 +272,11 @@ Base.close(c::SignalChannel, excp::Exception=Base.closed_exception()) =
 """
     put!(c::SignalChannel{T,N,M}, values::AbstractVector{<:AbstractMatrix{T}}) where {T,N,M}
 
-Add multiple matrices to the channel in a single batch operation.
+Add multiple matrices to the channel, one after the other.
 Blocks until all items are written. Returns the input vector.
 
-This is more efficient than calling `put!` repeatedly because it uses the
-underlying PipeChannel's batch operation, reducing atomic overhead.
-
-The element type of `values` must be the channel's backing type `M` (e.g. a
-`Vector{M}`). All matrices must match the channel's `num_samples` and `N`
-(number of antenna channels).
+All matrices must match the channel's `num_samples` and `N` (number of antenna
+channels). This is checked before the first one is put.
 
 # Throws
 - `ArgumentError`: If any matrix dimensions don't match the channel configuration
@@ -280,13 +300,16 @@ function Base.put!(c::SignalChannel{T,N,M}, values::AbstractVector{<:AbstractMat
             )
         end
     end
-    Base.put!(c.channel, values)
+    for v in values
+        Base.put!(c.channel, _as_backing(M, v))
+    end
+    return values
 end
 
 """
     take!(c::SignalChannel{T,N}, n::Integer) where {T,N}
 
-Remove and return exactly `n` matrices from the channel in a single batch operation.
+Remove and return exactly `n` matrices from the channel.
 Blocks until all `n` items are available.
 
 # Returns
@@ -302,8 +325,10 @@ chan = SignalChannel{ComplexF32,4}(1024)
 batch = take!(chan, 8)  # Returns vector of 8 matrices
 ```
 """
-function Base.take!(c::SignalChannel{T,N}, n::Integer) where {T,N}
-    Base.take!(c.channel, n)
+function Base.take!(c::SignalChannel{T,N,M}, n::Integer) where {T,N,M}
+    output = Vector{M}(undef, max(n, 0))
+    take!(c, output)
+    return output
 end
 
 """
@@ -328,7 +353,10 @@ take!(chan, buffer)  # Fills buffer with 8 matrices
 ```
 """
 function Base.take!(c::SignalChannel{T,N}, output::AbstractVector{<:AbstractMatrix{T}}) where {T,N}
-    Base.take!(c.channel, output)
+    for i in eachindex(output)
+        output[i] = Base.take!(c.channel)
+    end
+    return length(output)
 end
 
 # ============================================================================
@@ -344,9 +372,17 @@ Base.wait(c::SignalChannel) = Base.wait(c.channel)
 Base.eltype(::Type{SignalChannel{T,N,M}}) where {T,N,M} = M
 
 # Iterator support: allows `for buffer in channel` syntax.
-# The @inline annotation is critical to avoid heap allocation of the (value, state)
-# tuple for non-isbits types like Matrix (the buffer element type).
-@inline Base.iterate(c::SignalChannel, state=nothing) = Base.iterate(c.channel, state)
+# Not delegated to `iterate(::Channel)`: that is not inlined, so it heap-allocates the
+# (value, state) tuple for non-isbits types like Matrix (the buffer element type).
+@inline function Base.iterate(c::SignalChannel, state=nothing)
+    try
+        return (Base.take!(c.channel), nothing)
+    catch e
+        # Closed and drained ends the iteration, the error of a bound task is passed on
+        e isa InvalidStateException || rethrow()
+        return nothing
+    end
+end
 Base.IteratorSize(::Type{<:SignalChannel}) = Base.SizeUnknown()
 
 """
@@ -386,21 +422,3 @@ buffered = similar(input, 20) # Same type, buffer size 20
 ```
 """
 Base.similar(c::Channel{T}, size::Int=0) where {T} = Channel{T}(size)
-
-"""
-    Base.similar(c::PipeChannel{T}, [size::Int=16]) where {T}
-
-Create a new PipeChannel with the same element type as `c` but with optional buffer size.
-
-# Arguments
-- `c`: Input PipeChannel
-- `size`: Buffer size (default: 16)
-
-# Examples
-```julia
-input = PipeChannel{Int}(10)
-output = similar(input)      # Same type, buffer size 16
-buffered = similar(input, 20) # Same type, buffer size 20
-```
-"""
-Base.similar(c::PipeChannel{T}, size::Int=16) where {T} = PipeChannel{T}(size)

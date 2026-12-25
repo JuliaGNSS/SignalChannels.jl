@@ -1,11 +1,11 @@
 module ChannelUtilitiesTest
 
 using Test: @test, @testset, @test_throws
-using SignalChannels: SignalChannel, PipeChannel, consume_channel, tee, write_to_file, read_from_file
+using SignalChannels: SignalChannel, consume_channel, tee, write_to_file, read_from_file
 
 @testset "Channel Utilities" begin
     @testset "consume_channel" begin
-        chan = PipeChannel{Int}(10)
+        chan = Channel{Int}(10)
         results = Int[]
 
         task = @async begin
@@ -78,8 +78,8 @@ using SignalChannels: SignalChannel, PipeChannel, consume_channel, tee, write_to
         @test results2 == [ComplexF32(1, 0), ComplexF32(2, 0), ComplexF32(3, 0)]
     end
 
-    @testset "tee with generic PipeChannel" begin
-        input_chan = PipeChannel{Int}(10)
+    @testset "tee with generic Channel" begin
+        input_chan = Channel{Int}(10)
         out1, out2 = tee(input_chan)
 
         task = @async begin
@@ -113,7 +113,7 @@ using SignalChannels: SignalChannel, PipeChannel, consume_channel, tee, write_to
     end
 
     @testset "tee with Val{3}" begin
-        input_chan = PipeChannel{Int}(10)
+        input_chan = Channel{Int}(10)
         out1, out2, out3 = tee(Val(3), input_chan)
 
         task = @async begin

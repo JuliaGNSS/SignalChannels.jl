@@ -50,7 +50,7 @@ Provide buffering for realtime applications. Creates a buffered channel that can
 hold up to `max_size` items in flight.
 
 For `SignalChannel`, preserves the matrix dimensions.
-For generic `PipeChannel`, creates a buffered PipeChannel of the same type.
+For generic `Channel`, creates a buffered `Channel` of the same type.
 
 # Examples
 ```julia
@@ -58,8 +58,8 @@ For generic `PipeChannel`, creates a buffered PipeChannel of the same type.
 input = SignalChannel{ComplexF32}(1024, 4)
 buffered = membuffer(input, 32)  # Buffer up to 32 matrices
 
-# With generic PipeChannel
-input = PipeChannel{Int}(16)
+# With generic Channel
+input = Channel{Int}(16)
 buffered = membuffer(input, 32)  # Buffer up to 32 integers
 ```
 """

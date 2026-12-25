@@ -23,6 +23,12 @@ const HAS_LOOPBACK_DRIVER = haskey(ENV, "SOAPY_SDR_PLUGIN_PATH") ||
 # Check if we're being run via the benchmark suite (SUITE is defined) or standalone
 const IS_BENCHMARK_SUITE = @isdefined(SUITE)
 
+# benchmarks.jl defines as_buffer to support older versions; standalone, the current
+# version is measured, which takes a Matrix as it is
+if !IS_BENCHMARK_SUITE
+    as_buffer(a::AbstractMatrix) = a
+end
+
 if SOAPYSDR_AVAILABLE && HAS_LOOPBACK_DRIVER
     using SoapySDR
     using Unitful
@@ -52,7 +58,7 @@ if SOAPYSDR_AVAILABLE && HAS_LOOPBACK_DRIVER
     end
 
     # Setup for standalone SignalChannel benchmark (no SDR)
-    # Tests the PipeChannel put!/take! path in isolation
+    # Tests the SignalChannel put!/take! path in isolation
     function setup_channel_benchmark(chunk_size::Int, buffer_size::Int=256)
         channel = if SOAPY_BENCH_HAS_TYPE_PARAM_N
             # New API: SignalChannel{T,N}(num_samples, buffer_size)
@@ -213,20 +219,24 @@ if SOAPYSDR_AVAILABLE && HAS_LOOPBACK_DRIVER
         return nothing
     end
 
-    # Benchmark: Single take! from RX loopback channel
-    # Tests the complete SDR pipeline allocation behavior
-    function benchmark_loopback_single_take!(
+    # Benchmark: Round trip through the loopback
+    # Tests the complete SDR pipeline allocation behavior.
+    # TX waits for a full MTU, so `num_chunks` must add up to at least one MTU.
+    function benchmark_loopback_round_trip!(
         tx_channel,
         rx_channel,
         data::AbstractMatrix{ComplexF32},
+        num_chunks::Int,
     )
-        # Send one buffer via TX
-        put!(tx_channel, data)
-        # Wait for it to appear on RX
-        while !isready(rx_channel)
-            yield()
+        for _ in 1:num_chunks
+            put!(tx_channel, data)
         end
-        take!(rx_channel)
+        for _ in 1:num_chunks
+            while !isready(rx_channel)
+                yield()
+            end
+            take!(rx_channel)
+        end
         return nothing
     end
 
@@ -252,7 +262,7 @@ if SOAPYSDR_AVAILABLE && HAS_LOOPBACK_DRIVER
             ]
 
             # =========================================================================
-            # SignalChannel benchmarks (no SDR) - tests PipeChannel overhead
+            # SignalChannel benchmarks (no SDR) - tests channel overhead
             # =========================================================================
             SUITE["soapysdr"]["channel"] = BenchmarkGroup()
 
@@ -392,7 +402,8 @@ if abspath(PROGRAM_FILE) == @__FILE__
                         tx_ch, rx_ch, data, stop_event, cleanup = setup_loopback_benchmark(chunk_size)
 
                         # Prime the loopback with a few round trips
-                        for _ in 1:5
+                        num_chunks = cld(mtu, chunk_size)
+                        for _ in 1:5*num_chunks
                             put!(tx_ch, data)
                         end
                         sleep(0.3)
@@ -403,14 +414,14 @@ if abspath(PROGRAM_FILE) == @__FILE__
                         end
 
                         # Benchmark single TX→RX round trip
-                        # Each iteration sends one buffer and waits for it on RX
+                        # Each iteration sends (at least) one MTU and waits for it on RX
                         # Note: Some allocations are expected from the rechunk view() and
                         # SoapySDR operations. The important metric is that allocations
                         # are constant (not proportional to data size).
-                        result = @benchmark benchmark_loopback_single_take!($tx_ch, $rx_ch, $data) evals = 10 samples = 3
+                        result = @benchmark benchmark_loopback_round_trip!($tx_ch, $rx_ch, $data, $num_chunks) evals = 10 samples = 3
                         allocs = result.allocs
                         median_time_us = median(result.times) / 1000  # ns to μs
-                        throughput_msps = chunk_size / (median_time_us / 1e6) / 1e6  # MSamples/s
+                        throughput_msps = num_chunks * chunk_size / (median_time_us / 1e6) / 1e6  # MSamples/s
 
                         cleanup()
 
