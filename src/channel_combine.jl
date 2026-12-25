@@ -51,28 +51,21 @@ function mux(
     num_samples = ch1.num_samples
     out = SignalChannel{T,N,M}(num_samples, channel_size)
 
-    # Pre-allocate buffer slots to avoid allocation in the hot loop.
-    # channel_size + 2 ensures we never overwrite a buffer still in flight
-    # in the output channel.
-    num_slots = channel_size + 2
-    buffer_slots = [M(undef, num_samples, N) for _ = 1:num_slots]
+    # Reuse buffers to avoid allocation in the hot loop
+    pool = BufferPool(out)
 
     task =
         let ch1 = ch1,
             ch2 = ch2,
             out = out,
-            buffer_slots = buffer_slots,
-            num_slots = num_slots
+            pool = pool
 
             Threads.@spawn begin
-                slot_idx = 1
-
                 # Phase 1: Forward chunks from ch1, optionally consuming from ch2
                 for chunk in ch1
-                    buffer = buffer_slots[slot_idx]
+                    buffer = next_buffer!(pool)
                     copyto!(buffer, chunk)
                     put!(out, buffer)
-                    slot_idx = mod1(slot_idx + 1, num_slots)
                     if sync && (isopen(ch2) || isready(ch2))
                         take!(ch2)
                     end
@@ -80,10 +73,9 @@ function mux(
 
                 # Phase 2: Forward all remaining chunks from ch2
                 for chunk in ch2
-                    buffer = buffer_slots[slot_idx]
+                    buffer = next_buffer!(pool)
                     copyto!(buffer, chunk)
                     put!(out, buffer)
-                    slot_idx = mod1(slot_idx + 1, num_slots)
                 end
 
                 close(out)
@@ -146,29 +138,23 @@ function add(channels::SignalChannel{T,N,M}...; channel_size::Integer = 10) wher
     out = SignalChannel{T,N,M}(num_samples, channel_size)
     rest = channels[2:end]
 
-    # Pre-allocate buffer slots to avoid allocation in the hot loop.
-    # channel_size + 2 ensures we never overwrite a buffer still in flight
-    # in the output channel.
-    num_slots = channel_size + 2
-    buffer_slots = [M(undef, num_samples, N) for _ = 1:num_slots]
+    # Reuse buffers to avoid allocation in the hot loop
+    pool = BufferPool(out)
 
     task =
         let channels = channels,
             rest = rest,
             out = out,
-            buffer_slots = buffer_slots,
-            num_slots = num_slots
+            pool = pool
 
             Threads.@spawn begin
-                slot_idx = 1
                 for chunk in first(channels)
-                    result = buffer_slots[slot_idx]
+                    result = next_buffer!(pool)
                     copyto!(result, chunk)
                     for ch in rest
                         result .+= take!(ch)
                     end
                     put!(out, result)
-                    slot_idx = mod1(slot_idx + 1, num_slots)
                 end
                 close(out)
             end
