@@ -1,4 +1,5 @@
 include("signal_channel.jl")
+include("buffer_pool.jl")
 include("backing_type.jl")
 include("rechunk.jl")
 include("channel_utilities.jl")

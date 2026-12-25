@@ -16,6 +16,8 @@ export SignalChannel,
     read_from_file,
     spawn_signal_channel_thread,
     membuffer,
+    buffer_pool,
+    next_buffer!,
     mux,
     add,
     stream_data,
@@ -27,6 +29,7 @@ export SignalChannel,
     sdr_record_to_file
 
 include("signal_channel.jl")
+include("buffer_pool.jl")
 include("rechunk.jl")
 include("channel_utilities.jl")
 include("channel_combine.jl")

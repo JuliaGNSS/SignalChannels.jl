@@ -97,6 +97,31 @@ for data in output_chan
 end
 ```
 
+Pass `reuse_buffers=true` to replay files without allocating a new matrix per chunk. See the
+next section for when this is safe.
+
+### Reusing Buffers
+
+A producer that allocates a new matrix for every chunk keeps the garbage collector busy.
+`buffer_pool` gives it a fixed set of buffers to cycle through instead, sized to the channel:
+
+```julia
+chan = SignalChannel{ComplexF32,4}(1024; spawn=true) do out
+    pool = buffer_pool(out)
+    for i in 1:100
+        buffer = next_buffer!(pool)
+        fill!(buffer, i)  # overwrite the whole buffer, it holds old data
+        put!(out, buffer) # put it before asking for the next one
+    end
+end
+```
+
+Buffers are passed by reference and overwritten later. So the channel must have a single
+consumer that is **done with a buffer before it takes the next one**. A `for` loop,
+`write_to_file`, `calculate_periodogram`, `mux`, `add` and `rechunk` to a different chunk size
+are fine. `collect`, `tee`, `membuffer` and taking several buffers at once are not: they hold
+on to buffers, which would then change under their hands. `copy` what you need to keep.
+
 ### Buffering for Real-Time Applications
 
 ```julia
@@ -188,12 +213,14 @@ A channel that enforces matrix dimensions for type safety in multi-channel signa
 - `tee(channel)` - Split a channel into two synchronized outputs
 - `rechunk(channel, new_size)` - Convert chunk sizes in a stream
 - `write_to_file(channel, filepath)` - Write channel data to files
-- `read_from_file(filepath, num_samples, num_channels; T=ComplexF32)` - Read data from files into a channel
+- `read_from_file(filepath, num_samples, num_channels; T=ComplexF32, reuse_buffers=false)` - Read data from files into a channel
 
 ### Stream Utilities
 
 - `spawn_signal_channel_thread(f; T, num_samples, num_antenna_channels, buffers_in_flight)` - Run function in separate thread with SignalChannel output
 - `membuffer(channel, max_size)` - Add buffering for real-time applications
+- `buffer_pool(channel)` - Create a pool of reusable buffers for the producer of a channel
+- `next_buffer!(pool)` - Get the next buffer to fill from a pool
 
 ### Periodogram Analysis
 
@@ -212,11 +239,12 @@ A channel that enforces matrix dimensions for type safety in multi-channel signa
 
 ## Thread Safety
 
-SignalChannels is built on Julia's thread-safe `Channel` primitive. All operations are safe for concurrent access from multiple tasks/threads.
+SignalChannels is built on Julia's thread-safe `Channel` primitive. Its operations are safe for concurrent access from multiple tasks/threads. The buffers themselves are passed by reference: channels whose producer reuses them (see [Reusing Buffers](#reusing-buffers), and the outputs of `rechunk`, `mux`, `add` and `stream_data`) must have a single consumer that is done with a buffer before it takes the next one.
 
 ## Performance Considerations
 
 - **Zero-copy views**: Use views when possible to avoid unnecessary allocations
+- **Buffer reuse**: Use `buffer_pool` or `read_from_file(...; reuse_buffers=true)` instead of allocating a matrix per chunk
 - **Buffer sizing**: Tune `buffers_in_flight` parameter for your workload
 - **Rechunking overhead**: Minimize rechunking operations in hot paths
 - **Thread spawning**: Use `spawn=true` to distribute work across threads

@@ -131,7 +131,7 @@ function write_to_file(in::SignalChannel{T,N}, file_path::String) where {T<:Numb
 end
 
 """
-    read_from_file(file_path::String, num_samples::Integer, num_antenna_channels::Integer; T::Type=ComplexF32)
+    read_from_file(file_path::String, num_samples::Integer, num_antenna_channels::Integer; T::Type=ComplexF32, reuse_buffers::Bool=false)
 
 Read data from file(s) and stream it through a SignalChannel. This is the inverse of `write_to_file`.
 
@@ -142,6 +142,10 @@ Files are expected to follow the naming pattern: `{file_path}{Type}{channel_numb
 - `num_samples`: Number of samples per chunk to read
 - `num_antenna_channels`: Number of antenna channels (number of files to read)
 - `T`: Data type to read (default: ComplexF32)
+- `reuse_buffers`: If true, cycle through a fixed set of buffers instead of allocating a new
+  one per chunk. This is faster, but only safe if the consumer is done with a chunk before it
+  takes the next one. Do not `collect`, `tee` or `membuffer` the channel then; see
+  [`buffer_pool`](@ref) for the details. (default: false)
 
 # Returns
 - `SignalChannel{T}`: Channel that streams data from the files
@@ -149,15 +153,21 @@ Files are expected to follow the naming pattern: `{file_path}{Type}{channel_numb
 # Examples
 ```julia
 # Read back data that was written with write_to_file
-chan = read_from_file("data_path", 1024, 4; T=ComplexF32)
+chan = read_from_file("data_path", 1024, 4; T=ComplexF32, reuse_buffers=true)
 
 # Process the data
 for data in chan
-    # Process each chunk
+    # Process each chunk, do not store it
 end
 ```
 """
-function read_from_file(file_path::String, num_samples::Integer, num_antenna_channels::Integer; T::Type=ComplexF32)
+function read_from_file(
+    file_path::String,
+    num_samples::Integer,
+    num_antenna_channels::Integer;
+    T::Type=ComplexF32,
+    reuse_buffers::Bool=false,
+)
     type_string = string(T)
 
     # Verify all files exist
@@ -170,32 +180,38 @@ function read_from_file(file_path::String, num_samples::Integer, num_antenna_cha
 
     return spawn_signal_channel_thread(; T, num_samples, num_antenna_channels) do out
         streams = [open("$file_path$type_string$i.dat", "r") for i = 1:num_antenna_channels]
-
         try
-            while !any(eof, streams)
-                # Create buffer for this chunk
-                buff = Matrix{T}(undef, num_samples, num_antenna_channels)
-
-                # Read data for each channel
-                all_complete = true
-                for (idx, stream) in enumerate(streams)
-                    column = view(buff, :, idx)
-                    bytes_read = readbytes!(stream, reinterpret(UInt8, column))
-                    samples_read = bytes_read ÷ sizeof(T)
-
-                    if samples_read < num_samples
-                        all_complete = false
-                        break
-                    end
-                end
-
-                # Only put complete chunks
-                if all_complete
-                    put!(out, buff)
-                end
+            if reuse_buffers
+                pool = buffer_pool(out)
+                _put_chunks!(() -> next_buffer!(pool), out, streams)
+            else
+                _put_chunks!(() -> eltype(out)(undef, num_samples, num_antenna_channels), out, streams)
             end
         finally
             close.(streams)
         end
     end
+end
+
+# Put all complete chunks of `streams` (one per antenna channel) into `out`.
+# Function barrier: here the types are known, so that the loop does not allocate.
+function _put_chunks!(get_buffer::F, out::SignalChannel, streams::Vector{IOStream}) where {F}
+    while !any(eof, streams)
+        buff = get_buffer()
+        _read_chunk!(buff, streams) || break
+        put!(out, buff)
+    end
+end
+
+# Returns false if a stream ended before its column was full
+function _read_chunk!(buff::AbstractMatrix, streams::Vector{IOStream})
+    for (idx, stream) in enumerate(streams)
+        try
+            read!(stream, view(buff, :, idx))
+        catch e
+            e isa EOFError || rethrow()
+            return false
+        end
+    end
+    return true
 end

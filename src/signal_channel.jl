@@ -71,7 +71,8 @@ Wraps a `Base.Channel`. It buffers 16 matrices unless another size is given. As 
 **Thread Safety**: Any number of tasks may `put!` and `take!`. The *buffers* are passed by
 reference, though: if the producer reuses them, there must be a single consumer that is done
 with a buffer before it takes the next one. That applies to the outputs of `rechunk`, `mux`,
-`add` and the SoapySDR extension's `stream_data`.
+`add` and the SoapySDR extension's `stream_data`, and to producers that use a
+[`buffer_pool`](@ref).
 
 # Type Parameters
 - `T`: Element type (e.g., `ComplexF32`, `Float64`)
@@ -126,6 +127,9 @@ end
 
 # Accessor for number of antenna channels (from type parameter)
 num_antenna_channels(::SignalChannel{T,N}) where {T,N} = N
+
+# Number of buffers the channel can queue (0 if unbuffered)
+_capacity(c::SignalChannel) = c.channel.sz_max
 
 """
     SignalChannel{T,N}(func::Function, num_samples, size=16; taskref=nothing, spawn=false)
