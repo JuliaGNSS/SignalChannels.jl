@@ -38,6 +38,13 @@ if Base.find_package("SoapySDR") !== nothing
             if !loopback_available
                 @info "Skipping loopback tests: no loopback driver available"
                 @test_skip false
+            elseif Threads.nthreads() < 2
+                @info "Skipping loopback tests: stream_data requires multiple threads"
+                @test_throws ErrorException stream_data(
+                    SoapySDR.KWArgs(),
+                    SDRChannelConfig(sample_rate=1e6 * Unitful.Hz, frequency=1e9 * Unitful.Hz),
+                    1,
+                )
             else
                 @testset "TX→RX loopback test" begin
                     # Test full TX→RX loopback: data written to TX should appear on RX
