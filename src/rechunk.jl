@@ -286,8 +286,6 @@ This is useful for adapting data chunk sizes between different processing stages
 The number of antenna channels `N` is preserved from the input channel as a type parameter,
 enabling compile-time specialization for zero-allocation rechunking.
 
-Uses batch `put!` operations on the output channel for improved throughput.
-
 # Arguments
 - `in`: Input SignalChannel{T,N}
 - `chunk_size`: Desired number of samples in each output chunk
@@ -339,7 +337,7 @@ function _rechunk_task(::Type{T}, ::Val{N}, ::Type{M}, in, out, chunk_size, num_
     for data in in
         outputs = rechunk!(state, data)
         if !isempty(outputs)
-            put!(out.channel, outputs)
+            put!(out, outputs)
         end
     end
 

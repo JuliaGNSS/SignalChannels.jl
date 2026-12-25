@@ -342,7 +342,7 @@ function SignalChannels.stream_data(
                     # Rechunk and put outputs (zero-copy passthrough when mtu == output_chunk_size)
                     outputs = SignalChannels.rechunk!(rechunk_state, buff)
                     if !isempty(outputs)
-                        put!(signal_channel.channel, outputs)
+                        put!(signal_channel, outputs)
                     end
                     input_buffer_idx = mod1(input_buffer_idx + 1, num_input_buffers)
                 end

@@ -8,7 +8,7 @@ This is useful for processing streaming data from a channel until the producer c
 
 # Examples
 ```julia
-chan = PipeChannel{Int}(10)
+chan = Channel{Int}(10)
 @async begin
     for i in 1:5
         put!(chan, i)
@@ -37,7 +37,7 @@ identical copies of the data.
 Returns a tuple of N channels with the same type as the input.
 
 For `SignalChannel`, preserves the matrix dimensions.
-For generic `PipeChannel`, creates output channels with the specified buffer size.
+For generic `Channel`, creates output channels with the specified buffer size.
 
 Based on benchmarks in benchmark/benchmarks.jl a channel size of 16 is a sweet spot.
 
@@ -52,8 +52,8 @@ Based on benchmarks in benchmark/benchmarks.jl a channel size of 16 is a sweet s
 input = SignalChannel{ComplexF32}(1024, 4)
 out1, out2 = tee(input, 16)
 
-# With generic PipeChannel
-input = PipeChannel{Int}(10)
+# With generic Channel
+input = Channel{Int}(10)
 out1, out2 = tee(input, 16)
 
 # With 3 outputs
@@ -61,8 +61,8 @@ input = SignalChannel{ComplexF32}(1024, 4)
 out1, out2, out3 = tee(Val(3), input, 16)
 
 # With 4 outputs
-input = PipeChannel{Int}(10)
-outputs = tee(Val(4), input)  # Returns NTuple{4, PipeChannel{Int}}
+input = Channel{Int}(10)
+outputs = tee(Val(4), input)  # Returns NTuple{4, Channel{Int}}
 ```
 """
 function tee(::Val{N}, in::AbstractChannel, channel_size::Integer=16) where N
