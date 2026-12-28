@@ -119,23 +119,24 @@ end
     return (nothing, samples_taken)
 end
 
-# Process a single input matrix and append completed buffers to output_vector.
-# Returns the new output_count after processing.
+# Process the first `num_samples` samples of a single input matrix and append completed
+# buffers to output_vector. Returns the new output_count after processing.
 @inline function rechunk_one!(
     state::RechunkState{T,N},
     input::AbstractMatrix{T},
-    output_count::Int
+    output_count::Int,
+    num_samples::Int=size(input, 1)
 ) where {T,N}
     # Zero-copy passthrough: if input exactly matches output size and no partial
     # data is buffered, include input directly without copying
-    if state.chunk_filled == 0 && size(input, 1) == state.output_chunk_size
+    if state.chunk_filled == 0 && num_samples == size(input, 1) == state.output_chunk_size
         output_count += 1
         state.output_vector[output_count] = input
         return output_count
     end
 
     data_offset = 0
-    data_remaining = size(input, 1)
+    data_remaining = num_samples
 
     while data_remaining > 0
         completed_buffer, samples_taken = rechunk_step!(state, input, data_offset, data_remaining)
