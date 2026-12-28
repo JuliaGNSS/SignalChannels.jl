@@ -45,7 +45,7 @@ struct TxStats
 end
 
 """
-    SignalChannel{T,N,M} <: AbstractChannel{T}
+    SignalChannel{T,N,M} <: AbstractChannel{M}
 
 A specialized channel type that enforces matrix dimensions for multi-channel signal data.
 This ensures type safety when working with multi-antenna or multi-channel signal processing
@@ -53,6 +53,9 @@ applications.
 
 The number of antenna channels `N` is a type parameter, enabling compile-time specialization
 for zero-allocation performance in tight loops.
+
+The elements of the channel are matrices of type `M`, so it is an `AbstractChannel{M}` and its
+`eltype` is `M`, not the sample type `T`.
 
 Data is stored as a matrix with dimensions `(num_samples, N)`.
 For single-channel signals (`N = 1`), this results in a column vector
@@ -104,7 +107,7 @@ put!(chan, data)
 received = take!(chan)  # Returns an M with size (1024, 1) or (1024, 4)
 ```
 """
-struct SignalChannel{T,N,M<:AbstractMatrix{T}} <: AbstractChannel{T}
+struct SignalChannel{T,N,M<:AbstractMatrix{T}} <: AbstractChannel{M}
     num_samples::Int
     channel::Channel{M}
     function SignalChannel{T,N,M}(

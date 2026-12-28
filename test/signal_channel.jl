@@ -2,6 +2,7 @@ module MatrixChannelTest
 
 using Test: @test, @testset, @test_throws
 using SignalChannels: SignalChannel, num_antenna_channels, rechunk, membuffer
+using FixedSizeArrays: FixedSizeMatrixDefault
 
 @testset "SignalChannel" begin
     @testset "Construction" begin
@@ -16,6 +17,23 @@ using SignalChannels: SignalChannel, num_antenna_channels, rechunk, membuffer
         @test chan.num_samples == 512
         @test num_antenna_channels(chan) == 2
         @test isopen(chan)
+    end
+
+    @testset "Is an AbstractChannel of its elements" begin
+        M = FixedSizeMatrixDefault{ComplexF32}
+        for (chan, element_type) in (
+            SignalChannel{ComplexF32}(8) => Matrix{ComplexF32},
+            SignalChannel{ComplexF32,2}(8) => Matrix{ComplexF32},
+            SignalChannel{ComplexF32,2,M}(8) => M,
+        )
+            @test chan isa AbstractChannel{element_type}
+            @test !(chan isa AbstractChannel{ComplexF32})
+            @test eltype(chan) == eltype(typeof(chan)) == element_type
+            # The element type that generic code sees, like for a Channel
+            element_type_of(::AbstractChannel{E}) where {E} = E
+            @test element_type_of(chan) == eltype(chan)
+            @test chan isa AbstractChannel{<:AbstractMatrix{ComplexF32}}
+        end
     end
 
     @testset "Put and take with correct dimensions" begin
