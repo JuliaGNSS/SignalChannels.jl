@@ -14,6 +14,9 @@ export SignalChannel,
     num_antenna_channels,
     write_to_file,
     read_from_file,
+    read_files,
+    read_multiband_files,
+    read_uint8_iq_file,
     spawn_signal_channel_thread,
     membuffer,
     BufferPool,
@@ -34,6 +37,7 @@ include("rechunk.jl")
 include("channel_utilities.jl")
 include("channel_combine.jl")
 include("stream_utilities.jl")
+include("read_files.jl")
 include("periodogram.jl")
 
 # Function stubs for extension - actual implementations in SignalChannelsSoapySDRExt
