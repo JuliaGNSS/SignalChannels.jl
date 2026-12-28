@@ -136,6 +136,33 @@ function read_buffer!(
     end
 end
 
+# One step of the RX loop: fill `input_buffers[idx]` with `read!(buffer)`, which returns the
+# number of samples read or a negative error code, and put the chunks that this completes into
+# `out`. A read may be short: only the samples read are passed on.
+# Returns the result of `read!` and the index of the input buffer to fill next.
+@inline function _rx_step!(
+    read!::F,
+    out::SignalChannel,
+    rechunk_state::SignalChannels.RechunkState,
+    input_buffers::Vector,
+    idx::Int,
+) where {F}
+    buff = input_buffers[idx]
+    nread = Int(read!(buff))
+    nread > 0 || return nread, idx
+
+    num_outputs = SignalChannels.rechunk_one!(rechunk_state, buff, 0, nread)
+    # Zero-copy passthrough (full read, chunk size == MTU, no samples left over from a short
+    # read): `buff` itself goes into the channel, so continue with the next one. Otherwise its
+    # samples were copied, and it is filled again. Moving on after every read would come around
+    # to buffers that are still queued, as short reads do not put a chunk each.
+    is_passed_on = num_outputs == 1 && rechunk_state.output_vector[1] === buff
+    if num_outputs > 0
+        put!(out, view(rechunk_state.output_vector, 1:num_outputs))
+    end
+    return nread, is_passed_on ? mod1(idx + 1, length(input_buffers)) : idx
+end
+
 """
     stream_data([T=ComplexF32], dev_args, config::SDRChannelConfig, end_condition::Union{Integer,Base.Event}; chunk_size=nothing, leadin_buffers=16, warning_buffer_size=16, buffer_time=1u"s")
     stream_data([T=ComplexF32], dev_args, configs::Tuple{SDRChannelConfig,...}, end_condition::Union{Integer,Base.Event}; chunk_size=nothing, leadin_buffers=16, warning_buffer_size=16, buffer_time=1u"s")
@@ -308,8 +335,8 @@ function SignalChannels.stream_data(
             # In passthrough mode (mtu == output_chunk_size), rechunk! returns the input
             # buffer directly without copying, so we need buffers_in_flight + 2 input buffers
             # to avoid overwriting buffers still in the channel or being read by consumers.
-            # When not in passthrough mode, rechunk! copies to its internal buffer pool,
-            # so fewer input buffers would suffice, but we use the same count for simplicity.
+            # When not in passthrough mode, the samples are copied to the internal buffer pool of
+            # rechunk_state, and one input buffer would suffice.
             num_input_buffers = buffers_in_flight + 2
             input_buffer_pool = [zeros(T, mtu, nchannels) for _ in 1:num_input_buffers]
             input_buffer_idx = 1
@@ -330,21 +357,17 @@ function SignalChannels.stream_data(
                     end
                     isopen(signal_channel) || break
 
-                    buff = input_buffer_pool[input_buffer_idx]
-                    nread = read_buffer!(stream, buff, timeout_us, buff_ptrs, out_flags, timens)
+                    nread, input_buffer_idx = _rx_step!(
+                        signal_channel, rechunk_state, input_buffer_pool, input_buffer_idx
+                    ) do buff
+                        read_buffer!(stream, buff, timeout_us, buff_ptrs, out_flags, timens)
+                    end
 
                     if nread < 0
                         handle_sdr_error!(warning_channel, nread, total_samples_read, sample_rate_val)
                         continue
                     end
                     total_samples_read += nread
-
-                    # Rechunk and put outputs (zero-copy passthrough when mtu == output_chunk_size)
-                    outputs = SignalChannels.rechunk!(rechunk_state, buff)
-                    if !isempty(outputs)
-                        put!(signal_channel, outputs)
-                    end
-                    input_buffer_idx = mod1(input_buffer_idx + 1, num_input_buffers)
                 end
             end
             close(signal_channel)

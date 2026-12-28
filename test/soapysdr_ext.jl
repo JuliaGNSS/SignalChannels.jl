@@ -310,6 +310,89 @@ if Base.find_package("SoapySDR") !== nothing
             end
         end
 
+        # The loopback device always fills the whole buffer, so test the step of the RX loop
+        # from the read buffer to the output chunks with a fake `read!`.
+        @testset "Short reads (chunk size $chunk_size, MTU $mtu)" for (chunk_size, mtu) in (
+            (64, 64), (48, 64), (32, 64), (100, 64), (200, 64)
+        )
+            ext = Base.get_extension(SignalChannels, :SignalChannelsSoapySDRExt)
+            capacity = 3
+            max_outputs = cld(mtu, chunk_size) + 1
+            # Runs of full reads (passthrough), of tiny reads that do not complete a chunk, reads
+            # of nothing and errors. The third pattern gets back in step with the chunks.
+            patterns = (
+                [mtu, mtu, 10, mtu, 0, mtu - 10, mtu, 1, -1, mtu, mtu - 1],
+                [mtu; mtu; mtu; mtu; fill(1, mtu)],
+                [mtu ÷ 2, mtu ÷ 2, mtu, mtu, mtu, chunk_size > mtu ? 7 : chunk_size],
+                [mtu],
+            )
+            for pattern in patterns
+                reads = repeat(pattern, 20)
+                num_total = sum(max.(reads, 0))
+                chan = SignalChannel{ComplexF32,2}(chunk_size, capacity; spawn=true) do out
+                    state = SignalChannels.RechunkState{ComplexF32,2}(
+                        chunk_size, capacity + max_outputs + 2, max_outputs
+                    )
+                    input_buffers = [zeros(ComplexF32, mtu, 2) for _ in 1:capacity+2]
+                    idx = 1
+                    num_read = 0
+                    for n in reads
+                        nread, idx = ext._rx_step!(out, state, input_buffers, idx) do buff
+                            # Everything behind the samples read is stale
+                            buff .= -1
+                            for i in 1:n
+                                buff[i, 1] = num_read + i
+                                buff[i, 2] = im * (num_read + i)
+                            end
+                            Cint(n)
+                        end
+                        nread == n || error("wrong return value")
+                        num_read += max(n, 0)
+                    end
+                end
+                # A slow consumer, so that the reads run ahead until the channel is full
+                samples = Matrix{ComplexF32}[]
+                for chunk in chan
+                    sleep(0.001)
+                    push!(samples, copy(chunk))
+                end
+                num_expected = num_total ÷ chunk_size * chunk_size
+                @test reduce(vcat, samples) == [1:num_expected im * (1:num_expected)]
+            end
+        end
+
+        @testset "RX step: passthrough and allocations" begin
+            ext = Base.get_extension(SignalChannels, :SignalChannelsSoapySDRExt)
+            function run_steps!(rx_step!::F, chan, state, input_buffers, nread, num_steps) where {F}
+                idx = 1
+                for _ in 1:num_steps
+                    _, idx = rx_step!(_ -> nread, chan, state, input_buffers, idx)
+                    while isready(chan)
+                        take!(chan)
+                    end
+                end
+            end
+            for chunk_size in (64, 48), nread in (64, 63)
+                chan = SignalChannel{ComplexF32,2}(chunk_size, 4)
+                state = SignalChannels.RechunkState{ComplexF32,2}(chunk_size, 9, 3)
+                input_buffers = [zeros(ComplexF32, 64, 2) for _ in 1:6]
+                run_steps!(ext._rx_step!, chan, state, input_buffers, nread, 10)
+                # Nothing per step (the call itself is dynamic here and may allocate)
+                num_bytes = @allocated run_steps!(ext._rx_step!, chan, state, input_buffers, nread, 1000)
+                @test num_bytes < 1000
+            end
+
+            # Zero-copy for full reads, in turn
+            chan = SignalChannel{ComplexF32,2}(64, 4)
+            state = SignalChannels.RechunkState{ComplexF32,2}(64, 8, 2)
+            input_buffers = [zeros(ComplexF32, 64, 2) for _ in 1:6]
+            idx = 1
+            for i in 1:4
+                _, idx = ext._rx_step!(_ -> 64, chan, state, input_buffers, idx)
+                @test take!(chan) === input_buffers[i]
+            end
+        end
+
         @testset "Method signatures" begin
             # Test that stream_data accepts SDRChannelConfig and Union{Event, Integer} as end condition
             found_stream_data = false
