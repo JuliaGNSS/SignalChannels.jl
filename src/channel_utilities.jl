@@ -131,17 +131,21 @@ function write_to_file(in::SignalChannel{T,N}, file_path::String) where {T<:Numb
 end
 
 """
-    read_from_file(file_path::String, num_samples::Integer, num_antenna_channels::Integer; T::Type=ComplexF32)
+    read_from_file(file_path::String, num_samples::Integer, num_antenna_channels::Integer; T::Type=ComplexF32, reuse_buffers::Bool=true)
 
 Read data from file(s) and stream it through a SignalChannel. This is the inverse of `write_to_file`.
 
 Files are expected to follow the naming pattern: `{file_path}{Type}{channel_number}.dat`
+See [`read_files`](@ref) for files with other names, and for more options.
 
 # Arguments
 - `file_path`: Base file path (without extension)
 - `num_samples`: Number of samples per chunk to read
 - `num_antenna_channels`: Number of antenna channels (number of files to read)
 - `T`: Data type to read (default: ComplexF32)
+- `reuse_buffers`: By default the chunks come from a [`BufferPool`](@ref) and are overwritten
+  after the next one is taken. Pass `false` to get a new matrix per chunk if you keep chunks,
+  e.g. with `collect`, `tee` or `membuffer` (default: true)
 
 # Returns
 - `SignalChannel{T}`: Channel that streams data from the files
@@ -153,49 +157,23 @@ chan = read_from_file("data_path", 1024, 4; T=ComplexF32)
 
 # Process the data
 for data in chan
-    # Process each chunk
+    # Process each chunk, and be done with it before the next iteration
 end
+
+# Keep the chunks
+chunks = collect(read_from_file("data_path", 1024, 4; reuse_buffers=false))
 ```
 """
-function read_from_file(file_path::String, num_samples::Integer, num_antenna_channels::Integer; T::Type=ComplexF32)
-    type_string = string(T)
-
-    # Verify all files exist
-    for i in 1:num_antenna_channels
-        filepath = "$file_path$type_string$i.dat"
-        if !isfile(filepath)
-            error("File not found: $filepath")
-        end
+function read_from_file(
+    file_path::String,
+    num_samples::Integer,
+    num_antenna_channels::Integer;
+    T::Type=ComplexF32,
+    reuse_buffers::Bool=true,
+)
+    files = ["$file_path$T$i.dat" for i in 1:num_antenna_channels]
+    for file in files
+        isfile(file) || error("File not found: $file")
     end
-
-    return spawn_signal_channel_thread(; T, num_samples, num_antenna_channels) do out
-        streams = [open("$file_path$type_string$i.dat", "r") for i = 1:num_antenna_channels]
-
-        try
-            while !any(eof, streams)
-                # Create buffer for this chunk
-                buff = Matrix{T}(undef, num_samples, num_antenna_channels)
-
-                # Read data for each channel
-                all_complete = true
-                for (idx, stream) in enumerate(streams)
-                    column = view(buff, :, idx)
-                    bytes_read = readbytes!(stream, reinterpret(UInt8, column))
-                    samples_read = bytes_read ÷ sizeof(T)
-
-                    if samples_read < num_samples
-                        all_complete = false
-                        break
-                    end
-                end
-
-                # Only put complete chunks
-                if all_complete
-                    put!(out, buff)
-                end
-            end
-        finally
-            close.(streams)
-        end
-    end
+    return read_files(files, num_samples; type=T, reuse_buffers)
 end

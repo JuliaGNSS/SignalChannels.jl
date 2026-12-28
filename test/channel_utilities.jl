@@ -272,7 +272,7 @@ using SignalChannels: SignalChannel, consume_channel, tee, write_to_file, read_f
             wait(task)
 
             # Now read it back
-            output_chan = read_from_file(filepath, 100, 3; T=ComplexF32)
+            output_chan = read_from_file(filepath, 100, 3; T=ComplexF32, reuse_buffers=false)
 
             results = collect(output_chan)
 
@@ -302,7 +302,7 @@ using SignalChannels: SignalChannel, consume_channel, tee, write_to_file, read_f
             wait(task)
 
             # Read back with different chunk size
-            output_chan = read_from_file(filepath, 50, 2; T=Float64)
+            output_chan = read_from_file(filepath, 50, 2; T=Float64, reuse_buffers=false)
 
             results = collect(output_chan)
 
@@ -310,6 +310,34 @@ using SignalChannels: SignalChannel, consume_channel, tee, write_to_file, read_f
             # 500 samples / 50 per chunk = 10 output chunks
             @test length(results) == 10
             @test size(results[1]) == (50, 2)
+        end
+    end
+
+    @testset "read_from_file drops an incomplete last chunk" begin
+        mktempdir() do dir
+            path = joinpath(dir, "data")
+            num_samples, num_chunks = 100, 50
+            # All samples are distinct
+            data = [ComplexF32(i, antenna) for i in 1:num_samples*num_chunks+30, antenna in 1:2]
+            for antenna in 1:2
+                write("$(path)ComplexF32$antenna.dat", data[:, antenna])
+            end
+
+            # Without reused buffers the chunks may be kept
+            chunks = collect(read_from_file(path, num_samples, 2; reuse_buffers=false))
+            @test length(chunks) == num_chunks
+            @test allunique(pointer.(chunks))
+            @test reduce(vcat, chunks) == data[1:num_samples*num_chunks, :]
+
+            # By default a chunk is overwritten after the next one is taken
+            chunks = [copy(chunk) for chunk in read_from_file(path, num_samples, 2)]
+            @test length(chunks) == num_chunks
+            @test reduce(vcat, chunks) == data[1:num_samples*num_chunks, :]
+
+            # A file that is shorter than one chunk
+            for reuse_buffers in (false, true)
+                @test isempty(collect(read_from_file(path, 10_000, 2; reuse_buffers)))
+            end
         end
     end
 

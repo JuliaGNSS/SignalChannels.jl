@@ -97,6 +97,23 @@ for data in output_chan
 end
 ```
 
+`read_files` reads files with any name, one per antenna channel, `read_multiband_files` several
+frequency bands aligned in time, and `read_uint8_iq_file` interleaved 8-bit offset-binary I/Q
+samples (e.g. from an RTL-SDR). They can stop early, replay in real time and decode custom
+sample formats:
+
+```julia
+# Two antenna channels, replayed at the pace of the recording
+chan = read_files(["ant1.dat", "ant2.dat"], 4096; type=ComplexF32, sampling_frequency=5e6u"Hz")
+
+# One channel per frequency band. Consume them in lock-step
+band1, band2 = read_multiband_files(["band1.dat", "band2.dat"], 4096)
+```
+
+All file readers reuse their buffers: a chunk is overwritten after the next one is taken. Pass
+`reuse_buffers=false` if the consumer holds on to chunks, as `collect` and `tee` do, see the
+next section.
+
 ### Reusing Buffers
 
 A producer that allocates a new matrix for every chunk keeps the garbage collector busy.
@@ -210,7 +227,10 @@ A channel that enforces matrix dimensions for type safety in multi-channel signa
 - `tee(channel)` - Split a channel into two synchronized outputs
 - `rechunk(channel, new_size)` - Convert chunk sizes in a stream
 - `write_to_file(channel, filepath)` - Write channel data to files
-- `read_from_file(filepath, num_samples, num_channels; T=ComplexF32)` - Read data from files into a channel
+- `read_from_file(filepath, num_samples, num_channels; T=ComplexF32, reuse_buffers=true)` - Read data from files into a channel
+- `read_files(files, num_samples, end_condition=nothing; type=Complex{Int16}, sampling_frequency=nothing, reuse_buffers=true, ...)` - Read one file per antenna channel
+- `read_multiband_files(files, num_samples, end_condition=nothing; num_bands, unpack_samples!, reuse_buffers=true, ...)` - Read several frequency bands into one channel each, aligned in time
+- `read_uint8_iq_file(file, num_samples, end_condition=nothing; center=128, type=Complex{Int16}, reuse_buffers=true, ...)` - Read interleaved 8-bit offset-binary I/Q samples
 
 ### Stream Utilities
 
@@ -241,7 +261,7 @@ SignalChannels is built on Julia's thread-safe `Channel` primitive. Its operatio
 ## Performance Considerations
 
 - **Zero-copy views**: Use views when possible to avoid unnecessary allocations
-- **Buffer reuse**: Use `BufferPool` instead of allocating a matrix per chunk
+- **Buffer reuse**: Use `BufferPool`, as the file readers do by default, instead of allocating a matrix per chunk
 - **Buffer sizing**: Tune `buffers_in_flight` parameter for your workload
 - **Rechunking overhead**: Minimize rechunking operations in hot paths
 - **Thread spawning**: Use `spawn=true` to distribute work across threads
