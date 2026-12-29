@@ -19,6 +19,13 @@ using Pkg
 Pkg.add(url="https://github.com/JuliaGNSS/SignalChannels.jl.git")
 ```
 
+## Terms
+
+- **Channel**: a queue between two tasks, as Julia's `Channel`. Not a tracking channel of a GNSS receiver.
+- **Antenna channel**: the samples of one antenna, one column of a chunk.
+- **Chunk**: a matrix of consecutive samples, `num_samples` × number of antenna channels. Called *buffer* where its memory is meant.
+- **Band**: the samples of one RF front-end band, with a `SignalChannel` of its own.
+
 ## Quick Start
 
 ### Creating a SignalChannel
@@ -27,7 +34,7 @@ Pkg.add(url="https://github.com/JuliaGNSS/SignalChannels.jl.git")
 using SignalChannels
 
 # Create a channel for 1024 samples across 4 antenna channels
-chan = SignalChannel{ComplexF32}(1024, 4)
+chan = SignalChannel{ComplexF32,4}(1024)
 
 # Producer task
 @async begin
@@ -69,14 +76,14 @@ their input channel.
 
 ```julia
 # Convert 512-sample chunks to 2048-sample chunks
-input = SignalChannel{ComplexF32}(512, 4)
+input = SignalChannel{ComplexF32,4}(512)
 output = rechunk(input, 2048)
 ```
 
 ### Tee (Split) a Stream
 
 ```julia
-input = SignalChannel{ComplexF32}(1024, 4)
+input = SignalChannel{ComplexF32,4}(1024)
 out1, out2 = tee(input)
 
 # Both out1 and out2 receive the same data
@@ -86,7 +93,7 @@ out1, out2 = tee(input)
 
 ```julia
 # Writing to files
-chan = SignalChannel{ComplexF32}(1024, 4)
+chan = SignalChannel{ComplexF32,4}(1024)
 write_to_file(chan, "/home/user/data_path_")
 # Creates: /home/user/data_path_ComplexF321.dat, /home/user/data_path_ComplexF322.dat, etc.
 
@@ -213,12 +220,12 @@ The extension provides:
 
 ### Core Types
 
-#### `SignalChannel{T}`
+#### `SignalChannel{T,N}`
 A channel that enforces matrix dimensions for type safety in multi-channel signal processing.
 
 **Constructors:**
-- `SignalChannel{T}(num_samples, num_antenna_channels, [buffer_size])`
-- `SignalChannel{T}(func, num_samples, num_antenna_channels, [buffer_size])`
+- `SignalChannel{T,N}(num_samples, [buffer_size=16])` - `N` antenna channels, or one with `SignalChannel{T}`
+- `SignalChannel{T,N}(func, num_samples, [buffer_size=16]; spawn=false)` - Also run `func(channel)` in a task and close the channel when it ends
 
 ### Channel Utilities
 
