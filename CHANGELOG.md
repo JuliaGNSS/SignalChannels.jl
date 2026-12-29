@@ -1,5 +1,50 @@
 # Changelog
 
+# [8.0.0](https://github.com/JuliaGNSS/SignalChannels.jl/compare/v7.0.1...v8.0.0) (2026-12-29)
+
+
+* feat!: add file readers for several bands, 8-bit samples and replay ([b4a610c](https://github.com/JuliaGNSS/SignalChannels.jl/commit/b4a610ce703efab0abe487cbcb302a5bdf2f586e))
+* feat!: make SignalChannel an AbstractChannel of its matrices ([6813e64](https://github.com/JuliaGNSS/SignalChannels.jl/commit/6813e64914f92239436f5d217824e566f1fb329f))
+* feat!: replace PipeChannels with Base.Channel ([a18cbfd](https://github.com/JuliaGNSS/SignalChannels.jl/commit/a18cbfdb5e620b6505239e7d9f7a5b353a342b22))
+* refactor!: spell out the sampling_frequency keyword everywhere ([4168176](https://github.com/JuliaGNSS/SignalChannels.jl/commit/4168176a318c2c43955be42f15fc29c1ebc68a39))
+
+
+### Bug Fixes
+
+* pass on only the samples that an SDR read returned ([beb1993](https://github.com/JuliaGNSS/SignalChannels.jl/commit/beb1993b156cdb0d89cb274960832be3145340e3))
+
+
+### Features
+
+* add a pool of reusable buffers for producers ([1efd047](https://github.com/JuliaGNSS/SignalChannels.jl/commit/1efd0476cd448bd2eef968925a0202ea9a8c038a))
+
+
+### BREAKING CHANGES
+
+* The keyword sampling_freq of sdr_periodogram_liveplot and
+sdr_record_to_file is called sampling_frequency.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+* read_from_file reuses its matrices: a chunk is overwritten
+after the next one is taken. Pass reuse_buffers=false if the consumer keeps
+chunks, e.g. with collect, tee or membuffer.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+* SignalChannel{T,N,M} is a subtype of AbstractChannel{M}
+instead of AbstractChannel{T}. A method for AbstractChannel{ComplexF32},
+for example, no longer accepts a SignalChannel{ComplexF32}: use
+AbstractChannel{<:AbstractMatrix{ComplexF32}} or SignalChannel{ComplexF32}
+instead.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+* PipeChannel is no longer exported and the field
+`channel` of a SignalChannel is a Base.Channel, which has no batch
+methods: call `put!(chan, buffers)` instead of
+`put!(chan.channel, buffers)`. A SignalChannel of size 0 is unbuffered
+instead of throwing an ArgumentError.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
 ## [7.0.1](https://github.com/JuliaGNSS/SignalChannels.jl/compare/v7.0.0...v7.0.1) (2026-09-30)
 
 No changes to the package. Replaces the accidental 8.0.0 release.
