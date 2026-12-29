@@ -55,7 +55,7 @@ For generic `Channel`, creates a buffered `Channel` of the same type.
 # Examples
 ```julia
 # With SignalChannel
-input = SignalChannel{ComplexF32}(1024, 4)
+input = SignalChannel{ComplexF32,4}(1024)
 buffered = membuffer(input, 32)  # Buffer up to 32 matrices
 
 # With generic Channel

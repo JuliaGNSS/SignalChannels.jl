@@ -49,7 +49,7 @@ Based on benchmarks in benchmark/benchmarks.jl a channel size of 16 is a sweet s
 # Examples
 ```julia
 # With SignalChannel (default 2 outputs)
-input = SignalChannel{ComplexF32}(1024, 4)
+input = SignalChannel{ComplexF32,4}(1024)
 out1, out2 = tee(input, 16)
 
 # With generic Channel
@@ -57,7 +57,7 @@ input = Channel{Int}(10)
 out1, out2 = tee(input, 16)
 
 # With 3 outputs
-input = SignalChannel{ComplexF32}(1024, 4)
+input = SignalChannel{ComplexF32,4}(1024)
 out1, out2, out3 = tee(Val(3), input, 16)
 
 # With 4 outputs
@@ -104,7 +104,7 @@ Files are created with the pattern: `{file_path}{Type}{channel_number}.dat`
 
 # Examples
 ```julia
-chan = SignalChannel{ComplexF32}(1024, 4)
+chan = SignalChannel{ComplexF32,4}(1024)
 # This will create files: data_pathComplexF321.dat, data_pathComplexF322.dat, etc.
 task = write_to_file(chan, "data_path")
 wait(task)
