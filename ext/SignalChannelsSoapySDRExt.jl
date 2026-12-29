@@ -618,7 +618,7 @@ end
 
 """
     sdr_periodogram_liveplot(;
-        sampling_freq = 5e6u"Hz",
+        sampling_frequency = 5e6u"Hz",
         dev_args = first(Devices()),
         center_freq = 1.5754e9u"Hz",
         gain::Union{Nothing,<:Unitful.Gain} = 50u"dB",
@@ -639,7 +639,7 @@ This high-level function combines all the pieces needed for real-time spectrum a
 - Displays live plot with captured warnings
 
 # Arguments
-- `sampling_freq`: Sampling frequency (default: 5 MHz)
+- `sampling_frequency`: Sampling frequency (default: 5 MHz)
 - `dev_args`: Device arguments, defaults to first available device
 - `center_freq`: Center frequency for SDR (default: 1.5754 GHz)
 - `gain`: Receiver gain, or `nothing` for automatic gain control (default: 50 dB)
@@ -667,7 +667,7 @@ sdr_periodogram_liveplot(update_rate = 50u"ms")
 ```
 """
 function SignalChannels.sdr_periodogram_liveplot(;
-    sampling_freq=5e6u"Hz",
+    sampling_frequency=5e6u"Hz",
     dev_args=first(Devices()),
     center_freq=1.57542e9u"Hz",
     gain::Union{Nothing,<:Unitful.Gain}=50u"dB",
@@ -676,7 +676,7 @@ function SignalChannels.sdr_periodogram_liveplot(;
     update_rate=100u"ms",
 )
     config = SignalChannels.SDRChannelConfig(
-        sample_rate=sampling_freq,
+        sample_rate=sampling_frequency,
         frequency=center_freq,
         gain=gain,
     )
@@ -692,7 +692,7 @@ function SignalChannels.sdr_periodogram_liveplot(;
 
     # Create periodogram processing channel
     pgram_channel =
-        SignalChannels.calculate_periodogram(rechunked_stream, sampling_freq; window, push_roughly_every=update_rate)
+        SignalChannels.calculate_periodogram(rechunked_stream, sampling_frequency; window, push_roughly_every=update_rate)
 
     # Display the GUI using LivePlot with warning display
     try
@@ -715,7 +715,7 @@ end
 """
     sdr_record_to_file(
         file_path::String;
-        sampling_freq = 5e6u"Hz",
+        sampling_frequency = 5e6u"Hz",
         num_samples = 10_000_000,
         dev_args = first(Devices()),
         center_freq = 1.5754e9u"Hz",
@@ -733,7 +733,7 @@ Files are created with the pattern: `{file_path}{Type}{channel_number}.dat`
 
 # Arguments
 - `file_path`: Base file path (without extension) for output files
-- `sampling_freq`: Sampling frequency (default: 5 MHz)
+- `sampling_frequency`: Sampling frequency (default: 5 MHz)
 - `num_samples`: Total number of samples to record (default: 10 million)
 - `dev_args`: Device arguments, defaults to first available device
 - `center_freq`: Center frequency for SDR (default: 1.5754 GHz)
@@ -760,14 +760,14 @@ sdr_record_to_file("auto_gain_recording", gain = nothing)
 """
 function SignalChannels.sdr_record_to_file(
     file_path::String;
-    sampling_freq=5e6u"Hz",
+    sampling_frequency=5e6u"Hz",
     num_samples=10_000_000,
     dev_args=first(Devices()),
     center_freq=1.57542e9u"Hz",
     gain::Union{Nothing,<:Unitful.Gain}=50u"dB",
 )
     config = SignalChannels.SDRChannelConfig(
-        sample_rate=sampling_freq,
+        sample_rate=sampling_frequency,
         frequency=center_freq,
         gain=gain,
     )

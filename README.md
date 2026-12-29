@@ -189,7 +189,7 @@ using SoapySDR
 # Quick spectrum analysis with live plot
 sdr_periodogram_liveplot(
     center_freq = 1.57542e9u"Hz",
-    sampling_freq = 5e6u"Hz",
+    sampling_frequency = 5e6u"Hz",
     gain = 50u"dB"
 )
 
