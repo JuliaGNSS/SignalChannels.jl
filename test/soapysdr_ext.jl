@@ -361,6 +361,141 @@ if Base.find_package("SoapySDR") !== nothing
             end
         end
 
+        # The TX loop with a fake device: `respond(attempt, num_samples)` gives the return value of
+        # the write, and only the samples that it reports as written are kept.
+        function transmit(respond, chunk_size, mtu, num_chunks; kwargs...)
+            T = ComplexF32
+            ext = Base.get_extension(SignalChannels, :SignalChannelsSoapySDRExt)
+            sent = [T.((1:chunk_size) .+ (i - 1) * chunk_size, [1 2]) for i in 1:num_chunks]
+            in = SignalChannel{T,2}(chunk_size, num_chunks)
+            foreach(chunk -> put!(in, chunk), sent)
+            close(in)
+            stats = Channel{SignalChannels.TxStats}(1000)
+            warnings = Channel{SignalChannels.StreamWarning}(1000)
+            received = [zeros(T, 0, 2)]
+            attempt = 0
+            end_bursts = Bool[]
+            task = Threads.@spawn ext._transmit!(in, stats, warnings, mtu, 1e6; kwargs...) do buff, offset, n, end_burst
+                attempt += 1
+                push!(end_bursts, end_burst)
+                attempt < 10_000 || error("endless loop")
+                result = respond(attempt, n)
+                result > 0 && push!(received, buff[offset+1:offset+result, :])
+                Cint(result)
+            end
+            total = fetch(task)
+            close(stats)
+            close(warnings)
+            return (; sent=reduce(vcat, sent), received=reduce(vcat, received), total,
+                stats=collect(stats), warnings=collect(warnings), attempt, end_bursts)
+        end
+
+        @testset "TX sends everything (chunk size $chunk_size, MTU $mtu)" for (chunk_size, mtu) in (
+            (64, 64), (48, 64), (16, 64), (100, 64), (200, 64)
+        )
+            # 7 chunks: a rest that does not fill an MTU, unless the sizes are equal
+            responses = (
+                (_, n) -> n,                                            # full writes
+                (_, n) -> min(n, 7),                                    # partial writes
+                (i, n) -> isodd(i) ? SoapySDR.SOAPY_SDR_TIMEOUT : min(n, 40),
+                (i, n) -> isodd(i) ? SoapySDR.SOAPY_SDR_UNDERFLOW : min(n, 40),
+                (i, n) -> i % 4 == 0 ? min(n, 40) : 0,                  # nothing, several times
+            )
+            for respond in responses
+                r = transmit(respond, chunk_size, mtu, 7)
+                @test r.received == r.sent
+                @test r.total == size(r.sent, 1)
+                @test last(r.stats).total_samples == size(r.sent, 1)
+                @test all(w -> w.type in (:timeout, :underflow), r.warnings)
+                # Only the samples that do not fill an MTU end the burst
+                @test issorted(r.end_bursts)
+                @test last(r.end_bursts) == (size(r.sent, 1) % mtu != 0)
+            end
+        end
+
+        @testset "TX warnings and dropped samples" begin
+            # One warning per interruption
+            r = transmit((i, n) -> i <= 5 ? SoapySDR.SOAPY_SDR_TIMEOUT : n, 64, 64, 3)
+            @test [w.type for w in r.warnings] == [:timeout]
+            @test r.received == r.sent
+
+            # An error drops the rest of that buffer only
+            r = transmit((i, n) -> i == 1 ? 10 : i == 2 ? SoapySDR.SOAPY_SDR_STREAM_ERROR : n, 64, 64, 3)
+            @test r.received == r.sent[[1:10; 65:192], :]
+            warning = only(r.warnings)
+            @test warning.type == :error
+            @test warning.error_code == SoapySDR.SOAPY_SDR_STREAM_ERROR
+            @test occursin("dropped 54 samples", warning.error_string)
+
+            # The first retry is immediate, the next ones wait at least 1 ms
+            times = UInt64[]
+            transmit((i, n) -> (push!(times, time_ns()); i % 4 == 0 ? n : SoapySDR.SOAPY_SDR_UNDERFLOW), 64, 64, 20)
+            delays = reshape(times, 4, :)[2:4, :] .- reshape(times, 4, :)[1:3, :]
+            @test minimum(delays[1, :]) < 1_000_000
+            @test minimum(delays[2:3, :]) >= 1_000_000
+
+            # It recovers from an interruption that is shorter than the limit
+            t0 = time_ns()
+            r = transmit((_, n) -> time_ns() - t0 < 300_000_000 ? 0 : n, 64, 64, 1; stall_limit_ns=10^10)
+            @test r.received == r.sent
+        end
+
+        @testset "TX fails if the device takes no samples (returns $result)" for result in (0, SoapySDR.SOAPY_SDR_TIMEOUT)
+            ext = Base.get_extension(SignalChannels, :SignalChannelsSoapySDRExt)
+            in = SignalChannel{ComplexF32,1}(64, 5)
+            foreach(_ -> put!(in, zeros(ComplexF32, 64, 1)), 1:5)
+            stats = Channel{SignalChannels.TxStats}(10)
+            warnings = Channel{SignalChannels.StreamWarning}(10)
+            attempt = 0
+            # The first buffer is written, the second one is not
+            @test_throws "took no samples for 0.05 s, stopped after 64 transmitted samples" ext._transmit!(
+                in, stats, warnings, 64, 1e6; stall_limit_ns=50_000_000
+            ) do _, _, n, _
+                attempt += 1
+                attempt == 1 ? n : result
+            end
+            @test 2 < attempt < 100
+            @test Base.n_avail(in) == 3  # the rest of the input is not consumed
+            @test take!(warnings).type == :timeout
+            @test isempty(warnings)
+        end
+
+        @testset "TX stops when an output channel is closed" begin
+            ext = Base.get_extension(SignalChannels, :SignalChannelsSoapySDRExt)
+            in = SignalChannel{ComplexF32,2}(64, 4)
+            put!(in, zeros(ComplexF32, 64, 2))
+            stats = Channel{SignalChannels.TxStats}(10)
+            warnings = Channel{SignalChannels.StreamWarning}(10)
+            task = Threads.@spawn ext._transmit!((_, _, _, _) -> 0, in, stats, warnings, 64, 1e6)
+            take!(warnings)  # the device is being retried
+            close(stats)
+            put!(in, zeros(ComplexF32, 64, 2))
+            @test timedwait(() -> istaskdone(task), 3) == :ok
+            @test fetch(task) == 0
+        end
+
+        @testset "TX with a producer that reuses its buffers (chunk size $chunk_size)" for chunk_size in (16, 64, 100)
+            # A slow device, so that the producer runs ahead until the channel is full
+            ext = Base.get_extension(SignalChannels, :SignalChannelsSoapySDRExt)
+            in = SignalChannel{ComplexF32,1}(chunk_size, 2; spawn=true) do out
+                pool = SignalChannels.BufferPool(out)
+                for i in 1:60
+                    buff = SignalChannels.next_buffer!(pool)
+                    buff .= i
+                    put!(out, buff)
+                end
+            end
+            received = ComplexF32[]
+            stats = Channel{SignalChannels.TxStats}(1000)
+            warnings = Channel{SignalChannels.StreamWarning}(10)
+            ext._transmit!(in, stats, warnings, 64, 1e6) do buff, offset, n, _
+                sleep(0.002)
+                append!(received, @view buff[offset+1:offset+n, 1])
+                n
+            end
+            @test received == repeat(1:60; inner=chunk_size)
+        end
+
         @testset "RX step: passthrough and allocations" begin
             ext = Base.get_extension(SignalChannels, :SignalChannelsSoapySDRExt)
             function run_steps!(rx_step!::F, chan, state, input_buffers, nread, num_steps) where {F}

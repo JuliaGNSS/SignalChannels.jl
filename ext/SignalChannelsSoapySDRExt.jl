@@ -396,6 +396,124 @@ function handle_sdr_error!(warning_channel, nread, total_samples_read, sample_ra
     return nothing
 end
 
+# How long the TX loop retries a write that makes no progress before it throws
+const TX_STALL_LIMIT_NS = 5_000_000_000
+
+# Output channels and progress of a TX stream
+mutable struct TxState
+    const stats_channel::Channel{SignalChannels.TxStats}
+    const warning_channel::Channel{SignalChannels.StreamWarning}
+    const sample_rate::Float64
+    total_samples_written::Int
+end
+
+# The caller of `stream_data` stops the transmission by closing one of the output channels
+is_running(tx::TxState) = isopen(tx.stats_channel) && isopen(tx.warning_channel)
+
+function push_tx_warning!(tx::TxState, type::Symbol, error_code=nothing, error_string=nothing)
+    time_str = format_time(tx.total_samples_written / tx.sample_rate)
+    push_warning!(tx.warning_channel, SignalChannels.StreamWarning(type, time_str, error_code, error_string))
+end
+
+# Blocks if the stats channel is full. Does nothing if the transmission was stopped.
+function put_stats!(tx::TxState)
+    is_running(tx) || return nothing
+    try
+        put!(tx.stats_channel, SignalChannels.TxStats(tx.total_samples_written))
+    catch e
+        e isa InvalidStateException || rethrow()
+    end
+    return nothing
+end
+
+# Write the first `num_samples` samples of `buff` with `write!(buff, offset, n, end_burst)`, which
+# returns the number of samples written or a negative error code. The rest is written again after
+# a partial write, and also after a timeout, an underflow or a write of nothing, as the device did
+# not take the samples then. Throws if nothing was written for `stall_limit_ns`. After any other
+# error the rest is dropped, with a warning.
+function _tx_write!(
+    write!::F,
+    tx::TxState,
+    buff::AbstractMatrix,
+    num_samples::Int,
+    end_burst::Bool,
+    stall_limit_ns::Integer,
+) where {F}
+    num_written = 0
+    last_progress = time_ns()
+    num_failed = 0  # attempts without progress in a row
+    while num_written < num_samples
+        result = Int(write!(buff, num_written, num_samples - num_written, end_burst))
+        if result > 0
+            num_written += result
+            tx.total_samples_written += result
+            last_progress = time_ns()
+            num_failed = 0
+            continue
+        end
+
+        if result != 0 && result != SoapySDR.SOAPY_SDR_TIMEOUT && result != SoapySDR.SOAPY_SDR_UNDERFLOW
+            push_tx_warning!(tx, :error, result,
+                "$(SoapySDR.error_to_string(result)), dropped $(num_samples - num_written) samples")
+            break
+        end
+
+        num_failed += 1
+        # Warn once per interruption, not for every attempt
+        num_failed == 1 && push_tx_warning!(tx, result == SoapySDR.SOAPY_SDR_UNDERFLOW ? :underflow : :timeout)
+        is_running(tx) || break
+        if time_ns() - last_progress >= stall_limit_ns
+            error("The SDR took no samples for $(stall_limit_ns / 1e9) s, " *
+                  "stopped after $(tx.total_samples_written) transmitted samples")
+        end
+        # The first retry is immediate, as a starved device needs samples at once. After that
+        # don't spin, as the driver may return without waiting.
+        num_failed > 1 && sleep(0.001)
+    end
+    return nothing
+end
+
+# The TX loop: write everything from `in` in pieces of `mtu` samples (see `_tx_write!` for
+# `write!`), until `in` is closed and drained or one of the output channels is closed.
+# Returns the number of samples written.
+function _transmit!(
+    write!::F,
+    in::SignalChannel{T,N,M},
+    stats_channel::Channel{SignalChannels.TxStats},
+    warning_channel::Channel{SignalChannels.StreamWarning},
+    mtu::Int,
+    sample_rate::Real;
+    stall_limit_ns::Integer=TX_STALL_LIMIT_NS,
+) where {F,T,N,M}
+    # Zero-copy passthrough if the input chunk size matches the MTU. Otherwise a chunk is copied
+    # before the next one is taken, so that never more than one chunk of the producer is in use.
+    # The outputs are written at once, so few buffers are needed.
+    max_outputs = cld(in.num_samples, mtu) + 1
+    rechunk_state = SignalChannels.RechunkState{T,N,M}(mtu, max_outputs + 2, max_outputs)
+    tx = TxState(stats_channel, warning_channel, sample_rate, 0)
+
+    for chunk in in
+        is_running(tx) || break
+        outputs = SignalChannels.rechunk!(rechunk_state, chunk)
+        isempty(outputs) && continue  # nothing written, so no new stats
+        for buff in outputs
+            is_running(tx) || break
+            _tx_write!(write!, tx, buff, mtu, false, stall_limit_ns)
+        end
+        put_stats!(tx)
+    end
+
+    # The input is closed: send the samples that do not fill an MTU. The end of the burst tells
+    # the driver not to wait for more samples to fill a packet.
+    partial = SignalChannels.get_partial_buffer(rechunk_state)
+    if partial !== nothing && is_running(tx)
+        buff, num_samples = partial
+        _tx_write!(write!, tx, buff, num_samples, true, stall_limit_ns)
+        put_stats!(tx)
+    end
+    return tx.total_samples_written
+end
+
 """
     stream_data(dev_args, config::SDRChannelConfig, in::SignalChannel{T}; warning_buffer_size=16, stats_buffer_size=1000) where {T}
     stream_data(dev_args, configs::Tuple{SDRChannelConfig,...}, in::SignalChannel{T}; warning_buffer_size=16, stats_buffer_size=1000) where {T}
@@ -404,7 +522,13 @@ Opens an SDR device, configures TX channel(s), and transmits data from a SignalC
 
 The device lifecycle is managed internally - the device stays open as long as the streaming task
 is running. When the input channel is closed, the streaming task completes transmission,
-then closes the device cleanly.
+including the last samples that do not fill an MTU, then closes the device cleanly.
+
+If the device does not take samples (timeout or underflow), the write is repeated, with one
+warning per interruption. If the device takes no samples for 5 seconds, the streaming task fails:
+the input, stats and warning channels are closed, and using them throws its `TaskFailedException`.
+If the device reports another error, the rest of the current buffer is dropped, and an `:error`
+warning tells how many samples that were.
 
 # Arguments
 - `dev_args`: Device arguments (e.g., from `SoapySDR.Devices()[1]`)
@@ -416,7 +540,8 @@ then closes the device cleanly.
 
 # Returns
 - `Tuple{Channel{TxStats}, Channel{StreamWarning}}`: Tuple of (stats channel, warning channel).
-  The stats channel receives `TxStats` updates after each buffer is transmitted.
+  The stats channel receives `TxStats` updates as buffers are transmitted. It must be read:
+  the transmission pauses while it is full (see `stats_buffer_size`).
   Both channels close when transmission completes.
 
 # Examples
@@ -430,11 +555,11 @@ config = SDRChannelConfig(
     frequency = 2.4e9u"Hz",
     gain = -10u"dB"
 )
-data_channel = SignalChannel{ComplexF32}(8192, 1)
+data_channel = SignalChannel{ComplexF32}(8192)
 stats_channel, warning_channel = stream_data(first(Devices()), config, data_channel)
 
 # Multi-channel with same config for all channels
-data_channel_2ch = SignalChannel{ComplexF32}(8192, 2)
+data_channel_2ch = SignalChannel{ComplexF32,2}(8192)
 stats_channel, warning_channel = stream_data(first(Devices()), config, data_channel_2ch)
 
 # Multi-channel with different configs per channel
@@ -506,9 +631,8 @@ function SignalChannels.stream_data(
 
             # Create stream with all configured channels
             stream = SoapySDR.Stream(T, tx_channels)
-            mtu = stream.mtu
+            mtu = Int(stream.mtu)
             nchannels = stream.nchannels
-            total_samples_written = 0
 
             # Pre-allocate buffers to avoid allocations in the hot path
             buff_ptrs = Vector{Ptr{T}}(undef, nchannels)
@@ -517,89 +641,24 @@ function SignalChannels.stream_data(
             # Pre-compute sample_rate value to avoid allocations in hot path
             sample_rate_val = ustrip(u"Hz", sample_rate)
 
-            # Batch take size: if input chunks are smaller than MTU, batch take enough
-            # to fill at least one MTU. This reduces per-chunk overhead.
-            input_chunk_size = in.num_samples
-            batch_size = cld(Int(mtu), input_chunk_size)
-
-            # RechunkState to convert input chunks to MTU-sized chunks for efficient SDR writes
-            # rechunk! handles zero-copy passthrough when input chunk size == MTU
-            # After batch take, we process batch_size * input_chunk_size samples at once
-            max_outputs_per_batch = cld(batch_size * input_chunk_size, Int(mtu)) + 1
-            # For TX we don't need as many buffers since we write synchronously
-            num_buffers = max_outputs_per_batch + 2
-            rechunk_state = SignalChannels.RechunkState{T,N,M}(Int(mtu), num_buffers, max_outputs_per_batch)
-
-            # Pre-allocate batch buffer for batch takes
-            input_batch = Vector{M}(undef, batch_size)
-
             SoapySDR.activate!(stream) do
                 timeout_us = Int(uconvert(u"μs", 0.9u"s").val)
 
-                while isopen(in) || isready(in)
-                    # Check if output channels are closed - if so, stop transmitting
-                    if !isopen(stats_channel) || !isopen(warning_channel)
-                        break
+                _transmit!(in, stats_channel, warning_channel, mtu, sample_rate_val) do buff, offset, num_samples, end_burst
+                    # Update pointers for current write position
+                    for j in 1:nchannels
+                        buff_ptrs[j] = pointer(buff, (j - 1) * size(buff, 1) + offset + 1)
                     end
-
-                    # Batch take from input channel (blocks until all batch_size items available)
-                    try
-                        take!(in, input_batch)
-                    catch e
-                        e isa InvalidStateException && break
-                        rethrow()
-                    end
-
-                    # Rechunk entire batch to MTU-sized buffers (zero-copy passthrough when sizes match)
-                    outputs = SignalChannels.rechunk!(rechunk_state, input_batch)
-
-                    for buff in outputs
-                        samples_to_write = size(buff, 1)
-                        total_nwritten = 0
-
-                        GC.@preserve buff while total_nwritten < samples_to_write
-                            # Update pointers for current write position
-                            for j in 1:nchannels
-                                buff_ptrs[j] = pointer(buff, (j - 1) * samples_to_write + total_nwritten + 1)
-                            end
-                            out_flags[] = Cint(0)
-                            nwritten = SoapySDR.SoapySDRDevice_writeStream(
-                                stream.d,
-                                stream,
-                                pointer(buff_ptrs),
-                                samples_to_write - total_nwritten,
-                                out_flags,
-                                0,
-                                timeout_us,
-                            )
-
-                            if nwritten < 0
-                                expected_sample_seconds = total_samples_written / sample_rate_val
-                                time_str = format_time(expected_sample_seconds)
-
-                                if nwritten == SoapySDR.SOAPY_SDR_UNDERFLOW
-                                    push_warning!(warning_channel, SignalChannels.StreamWarning(:underflow, time_str))
-                                elseif nwritten == SoapySDR.SOAPY_SDR_TIMEOUT
-                                    push_warning!(warning_channel, SignalChannels.StreamWarning(:timeout, time_str))
-                                else
-                                    push_warning!(warning_channel, SignalChannels.StreamWarning(:error, time_str, Int(nwritten), SoapySDR.error_to_string(nwritten)))
-                                end
-                                break
-                            else
-                                total_nwritten += nwritten
-                                total_samples_written += nwritten
-                            end
-                        end
-                    end
-
-                    # Push stats after each batch is processed (blocking)
-                    # If the channel is closed, this will throw and we exit
-                    try
-                        put!(stats_channel, SignalChannels.TxStats(total_samples_written))
-                    catch e
-                        e isa InvalidStateException && break
-                        rethrow()
-                    end
+                    out_flags[] = Cint(end_burst ? SoapySDR.SOAPY_SDR_END_BURST : 0)
+                    GC.@preserve buff SoapySDR.SoapySDRDevice_writeStream(
+                        stream.d,
+                        stream,
+                        pointer(buff_ptrs),
+                        num_samples,
+                        out_flags,
+                        0,
+                        timeout_us,
+                    )
                 end
 
                 # Wait for transmission to complete before deactivating

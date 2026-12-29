@@ -28,9 +28,7 @@ overwritten:
 
 - `collect(channel)` and anything else that stores the buffers
 - `tee` and `membuffer`, which queue the same buffers again in their output channels
-- `take!(channel, n)` and `take!(channel, output)`, which hold several buffers at once.
-  This includes transmitting with `stream_data` when the chunks are smaller than the
-  device's MTU.
+- `take!(channel, n)` and `take!(channel, output)`, which hold several buffers at once
 
 # Examples
 ```julia
